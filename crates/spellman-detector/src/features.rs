@@ -252,6 +252,64 @@ pub fn classify_word(word: &str) -> WordClass {
     WordClass::Word
 }
 
+/// Emit char n-grams and the word-unigram key for a single pre-classified
+/// word (after `#`-stripping, raw characters — not a sentinel), returning its
+/// FNV-1a-64 hash for optional bigram chaining.
+///
+/// Shares the exact rolling packer and case-folding logic with
+/// [`for_each_key_observed`], so word-level multi-language scoring stays
+/// bit-identical to the document-level feature pipeline.
+#[inline]
+pub(crate) fn push_word_unigram_keys(word: &str, cfg: &FeatureConfig, out: &mut Vec<u64>) -> u64 {
+    let n_max = (cfg.n_max as usize).min(N_TAG.len() - 1);
+    let n_min = cfg.n_min as usize;
+    let mut r: u64 = 0;
+    let mut len: usize = 0;
+    let mut h: u64 = FNV_OFFSET;
+
+    #[inline(always)]
+    #[allow(clippy::needless_range_loop)]
+    fn feed_vec(
+        r: &mut u64,
+        len: &mut usize,
+        c: u64,
+        n_min: usize,
+        n_max: usize,
+        out: &mut Vec<u64>,
+    ) {
+        *r = (*r << CP_BITS) | (c & CP_MASK);
+        *len += 1;
+        for n in n_min..n_max.min(*len) + 1 {
+            let window = match n {
+                1 => *r & M1,
+                2 => *r & M2,
+                3 => *r & M3,
+                _ => *r,
+            };
+            out.push(window ^ N_TAG[n]);
+        }
+    }
+
+    feed_vec(&mut r, &mut len, BOW as u64, n_min, n_max, out);
+    for c in word.chars() {
+        match fast_lower(c) {
+            Some(lc) => {
+                feed_vec(&mut r, &mut len, lc as u64, n_min, n_max, out);
+                h = fnv_step(h, lc as u64);
+            }
+            None => {
+                for lc in c.to_lowercase() {
+                    feed_vec(&mut r, &mut len, lc as u64, n_min, n_max, out);
+                    h = fnv_step(h, lc as u64);
+                }
+            }
+        }
+    }
+    feed_vec(&mut r, &mut len, EOW as u64, n_min, n_max, out);
+    out.push(word_unigram_key(h));
+    h
+}
+
 /// Extract packed n-gram keys from `text`, in encounter order.
 ///
 /// Convenience wrapper around the streaming [`for_each_key`]; allocates one

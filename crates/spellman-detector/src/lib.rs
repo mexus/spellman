@@ -18,22 +18,32 @@
 //! - script routing (see [`route`]): unique-script languages (jpn/cmn/hin/ara)
 //!   never touch a model; Latin and Cyrillic text goes to the merged
 //!   30-class table;
-//! - all inference runs through compiled svod execution plans:
-//!   [`jit::SingleDetector`] (B=1 baked into the plan — fully static
-//!   kernels) and [`jit::BulkDetector`] (constant K, fixed batch,
-//!   zero-copy featurization straight into the plan's input buffer).
-//!   The table is int8 with per-column scales; the graph gathers and sums
-//!   it exactly in i32, and the scales apply once per document at host
-//!   read-out.
+//! - single-document and bulk inference run through compiled svod execution
+//!   plans: [`jit::SingleDetector`] (B=1 baked into the plan — fully static
+//!   kernels) and [`jit::BulkDetector`] (constant K, fixed batch, zero-copy
+//!   featurization straight into the plan's input buffer). The table is int8
+//!   with per-column scales; the graph gathers and sums it exactly in i32, and
+//!   the scales apply once per document at host read-out;
+//! - multi-language document segmentation runs directly on the host int8 table
+//!   via [`multi::MultiLangDetector`], using exact additive-logit Viterbi DP
+//!   with configurable sensitivity presets ([`multi::MultiLangPreset`]) — no
+//!   retraining required. Load [`model::Model`] once and pass `&model` to
+//!   `from_model` when combining single/bulk and multi-language detectors.
 
 pub mod features;
 pub mod hash;
 pub mod hub;
 pub mod jit;
 pub mod model;
+pub mod multi;
 pub mod route;
 
 pub use jit::{BulkDetector, SingleDetector};
+pub use model::Model;
+pub use multi::{
+    LanguageShare, LanguageSpan, MultiLangConfig, MultiLangDetector, MultiLangError,
+    MultiLangPreset, summarize_spans,
+};
 pub use route::{Route, ScriptGroup};
 
 // The language inventory is re-exported wholesale so callers never need a
@@ -80,5 +90,24 @@ mod tests {
             panic!("unknown code parsed")
         };
         assert!(matches!(err, UnknownLang(_)));
+    }
+
+    /// One [`Model::load`] feeds `SingleDetector::from_model`,
+    /// `BulkDetector::from_model`, and `MultiLangDetector::from_model` without
+    /// reading safetensors from disk more than once.
+    #[test]
+    fn shared_model_builds_all_detectors() {
+        let tmp = tempfile::tempdir().unwrap();
+        model::test_support::write_test_model(tmp.path());
+        let model = Model::load(tmp.path()).unwrap();
+
+        let mut single = SingleDetector::from_model(&model, 16).unwrap();
+        let mut bulk = BulkDetector::from_model(&model, 16, 4).unwrap();
+        let multi = MultiLangDetector::from_model(&model);
+
+        assert!(single.detect("Привет мир").unwrap().lang.is_some());
+        assert_eq!(bulk.detect_batch(&["Привет", "Hello"]).unwrap().len(), 2);
+        let spans = multi.detect_spans_with_preset("Привет мир", MultiLangPreset::Balanced);
+        assert_eq!(spans.len(), 1);
     }
 }

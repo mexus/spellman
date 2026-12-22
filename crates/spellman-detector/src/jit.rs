@@ -349,21 +349,31 @@ impl BulkDetector {
         Self::load_with_prepare_config(dir, k, max_batch, &svod_tensor::PrepareConfig::from_env())
     }
 
-    /// [`Self::load`] with an explicit prepare configuration (optimizer
-    /// strategy, beam width) instead of the environment-derived default —
-    /// the programmatic route svod's own benches take. Parallel callers
-    /// prepare one detector and fork it per worker with
-    /// [`Self::replicate`] — the fork shares the sealed weight storage and
-    /// pays buffer allocation only.
-    pub fn load_with_prepare_config(
-        dir: &std::path::Path,
+    /// Build from an already-loaded [`Model`] — useful when sharing one disk
+    /// load across [`BulkDetector`], [`SingleDetector`] and
+    /// [`crate::MultiLangDetector::from_model`].
+    pub fn from_model(
+        model: &Model,
+        k: usize,
+        max_batch: usize,
+    ) -> Result<BulkDetector, BulkError> {
+        Self::from_model_with_prepare_config(
+            model,
+            k,
+            max_batch,
+            &svod_tensor::PrepareConfig::from_env(),
+        )
+    }
+
+    /// [`Self::from_model`] with an explicit prepare configuration.
+    pub fn from_model_with_prepare_config(
+        model: &Model,
         k: usize,
         max_batch: usize,
         config: &svod_tensor::PrepareConfig,
     ) -> Result<BulkDetector, BulkError> {
-        let model = Model::load(dir).context(ModelSnafu)?;
         let max_batch = max_batch.max(1);
-        let inner = SpellmanModel::realized(&model)?;
+        let inner = SpellmanModel::realized(model)?;
         let readout = inner.readout.clone();
         let mut plans = Vec::new();
         for rung in ladder(k) {
@@ -380,10 +390,26 @@ impl BulkDetector {
         }
         Ok(BulkDetector {
             plans,
-            model: HostModel::new(&model),
+            model: HostModel::new(model),
             max_batch,
             readout,
         })
+    }
+
+    /// [`Self::load`] with an explicit prepare configuration (optimizer
+    /// strategy, beam width) instead of the environment-derived default —
+    /// the programmatic route svod's own benches take. Parallel callers
+    /// prepare one detector and fork it per worker with
+    /// [`Self::replicate`] — the fork shares the sealed weight storage and
+    /// pays buffer allocation only.
+    pub fn load_with_prepare_config(
+        dir: &std::path::Path,
+        k: usize,
+        max_batch: usize,
+        config: &svod_tensor::PrepareConfig,
+    ) -> Result<BulkDetector, BulkError> {
+        let model = Model::load(dir).context(ModelSnafu)?;
+        Self::from_model_with_prepare_config(&model, k, max_batch, config)
     }
 
     /// Load the default model from the Hugging Face Hub
@@ -695,17 +721,20 @@ impl SingleDetector {
         Self::load_with_prepare_config(dir, k, &svod_tensor::PrepareConfig::from_env())
     }
 
-    /// [`Self::load`] with an explicit prepare configuration (optimizer
-    /// strategy, beam width, thread count) instead of the
-    /// environment-derived default — e.g. a one-thread plan for
-    /// single-core measurements, as [`BulkDetector::load_with_prepare_config`].
-    pub fn load_with_prepare_config(
-        dir: &std::path::Path,
+    /// Build from an already-loaded [`Model`] — useful when sharing one disk
+    /// load across [`SingleDetector`], [`BulkDetector`] and
+    /// [`crate::MultiLangDetector::from_model`].
+    pub fn from_model(model: &Model, k: usize) -> Result<SingleDetector, BulkError> {
+        Self::from_model_with_prepare_config(model, k, &svod_tensor::PrepareConfig::from_env())
+    }
+
+    /// [`Self::from_model`] with an explicit prepare configuration.
+    pub fn from_model_with_prepare_config(
+        model: &Model,
         k: usize,
         config: &svod_tensor::PrepareConfig,
     ) -> Result<SingleDetector, BulkError> {
-        let model = Model::load(dir).context(ModelSnafu)?;
-        let inner = SpellmanModel::realized(&model)?;
+        let inner = SpellmanModel::realized(model)?;
         let readout = inner.readout.clone();
         let mut plans = Vec::new();
         for rung in ladder(k) {
@@ -716,11 +745,24 @@ impl SingleDetector {
         }
         Ok(SingleDetector {
             plans,
-            model: HostModel::new(&model),
+            model: HostModel::new(model),
             readout,
             ids: Vec::new(),
             scratch: Vec::new(),
         })
+    }
+
+    /// [`Self::load`] with an explicit prepare configuration (optimizer
+    /// strategy, beam width, thread count) instead of the
+    /// environment-derived default — e.g. a one-thread plan for
+    /// single-core measurements, as [`BulkDetector::load_with_prepare_config`].
+    pub fn load_with_prepare_config(
+        dir: &std::path::Path,
+        k: usize,
+        config: &svod_tensor::PrepareConfig,
+    ) -> Result<SingleDetector, BulkError> {
+        let model = Model::load(dir).context(ModelSnafu)?;
+        Self::from_model_with_prepare_config(&model, k, config)
     }
 
     /// Load the default model from the Hugging Face Hub; see
@@ -728,6 +770,16 @@ impl SingleDetector {
     pub fn from_hub(k: usize) -> Result<SingleDetector, BulkError> {
         let dir =
             crate::hub::download_model(crate::hub::DEFAULT_HUB_REPO, None).context(HubSnafu)?;
+        Self::load(&dir, k)
+    }
+
+    /// Load any Hub repo (optionally under a variant subdirectory).
+    pub fn from_hub_repo(
+        repo_id: &str,
+        variant: Option<&str>,
+        k: usize,
+    ) -> Result<SingleDetector, BulkError> {
+        let dir = crate::hub::download_model(repo_id, variant).context(HubSnafu)?;
         Self::load(&dir, k)
     }
 

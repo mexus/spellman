@@ -36,7 +36,9 @@ printf 'Қазақша\nHello\n' | spellman detect --model hf:vpermilp/spellman 
 From Rust (`cargo add spellman-detector`):
 
 ```rust
-use spellman_detector::{BulkDetector, SingleDetector};
+use spellman_detector::{
+    BulkDetector, Model, MultiLangDetector, MultiLangPreset, SingleDetector, summarize_spans,
+};
 
 // One document at a time.
 let mut single = SingleDetector::from_hub(1024)?;
@@ -45,11 +47,19 @@ let d = single.detect("Съешь ещё этих мягких французс�
 // Bulk batches.
 let mut bulk = BulkDetector::from_hub(1024, 4096)?;
 let results = bulk.detect_batch(&["Привет", "Hello"])?;
+
+// Multi-language documents (quotations or full language switches; ignores
+// single foreign loanwords, no retraining required).
+let multi = MultiLangDetector::from_hub()?;
+let text = "Он сказал: \"This is not going to work at all\", и вышел.";
+let spans = multi.detect_spans_with_preset(text, MultiLangPreset::Balanced);
+let shares = summarize_spans(text, &spans);
 ```
 
 A local model directory works too (`SingleDetector::load` /
-`BulkDetector::load`, CLI `--model <path>`); the language inventory is
-re-exported as `spellman_detector::Lang`. For GPU execution call
+`BulkDetector::load` / `MultiLangDetector::load`, or load `Model::load` once
+and build each detector via `from_model`, CLI `--model <path>`); the language
+inventory is re-exported as `spellman_detector::Lang`. For GPU execution call
 `svod_tensor::set_default_device(...)` before loading.
 
 ## Languages

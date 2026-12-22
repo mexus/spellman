@@ -170,8 +170,10 @@ impl Model {
     ///
     /// Weights are placed on the **default device at load time** — call
     /// `svod_tensor::set_default_device` first if the model should live on a
-    /// GPU. The JIT table is built from it via
-    /// [`crate::jit::SpellmanModel::from_model`].
+    /// GPU. Pass `&model` to [`crate::SingleDetector::from_model`],
+    /// [`crate::BulkDetector::from_model`], [`crate::MultiLangDetector::from_model`],
+    /// or [`crate::jit::SpellmanModel::from_model`] to reuse one disk load
+    /// across multiple detectors.
     pub fn load(dir: &Path) -> Result<Model, ModelError> {
         let metadata = read_metadata(dir)?;
         let sd = svod_model::state::load_safetensors_dir(dir).context(StateSnafu)?;
